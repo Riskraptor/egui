@@ -1417,6 +1417,26 @@ mod injected {
         left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
             .is_ok()
     }
+
+    /// `EFRAME_TEST_GL_NEW_WINDOW_FAILS=<n>` (read once): the next `n` windows other than the
+    /// root fail to be made ready to paint (the context made current on their new surface), as
+    /// a busy driver does now and then, so a window tried again can be seen. Never in release
+    /// builds.
+    pub(super) fn new_window_fails() -> bool {
+        static LEFT: OnceLock<AtomicU32> = OnceLock::new();
+        let left = LEFT.get_or_init(|| {
+            let n = std::env::var("EFRAME_TEST_GL_NEW_WINDOW_FAILS")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(0);
+            if n > 0 {
+                log::warn!("Testing: the next {n} new windows fail to be made ready to paint");
+            }
+            AtomicU32::new(n)
+        });
+        left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .is_ok()
+    }
 }
 
 impl GlutinWindowContext {
@@ -1744,6 +1764,12 @@ impl GlutinWindowContext {
 
             // A failure drops the new surface and keeps the context: the next pass makes the
             // surface again (`handle_viewport_output`), and the viewport isn't painted meanwhile.
+            #[cfg(debug_assertions)]
+            if viewport_id != ViewportId::ROOT && injected::new_window_fails() {
+                return Err(crate::Error::Glutin(
+                    glutin::error::ErrorKind::BadContextState.into(),
+                ));
+            }
             self.current_viewport = None;
             self.gl_context.make_current_on(&gl_surface)?;
             self.current_viewport = Some(viewport_id);
