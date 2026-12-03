@@ -1273,6 +1273,9 @@ fn is_viewport_or_descendant_visible(viewports: &Viewports, viewport_id: Viewpor
     })
 }
 
+/// How long a parent waits before it tries again to make a child's window that couldn't be made.
+const PAINT_AGAIN_AFTER: core::time::Duration = core::time::Duration::from_millis(100);
+
 fn render_immediate_viewport(
     beginning: Instant,
     shared: &RefCell<SharedState>,
@@ -1322,12 +1325,19 @@ fn render_immediate_viewport(
         // after it is painted, so the pass is laid out and drawn at the size the window has.
         viewport.process_commands(egui_ctx, vec![]);
 
-        let (Some(window), Some(egui_winit)) = (&viewport.window, &mut viewport.egui_winit) else {
-            return;
+        // A window that couldn't be made is tried again at its parent's next pass. The UI runs
+        // all the same, with no input and nothing painted: `show_viewport_immediate` panics when
+        // it doesn't.
+        let mut input = match (&viewport.window, &mut viewport.egui_winit) {
+            (Some(window), Some(egui_winit)) => {
+                egui_winit::update_viewport_info(&mut viewport.info, egui_ctx, window, false);
+                egui_winit.take_egui_input(window)
+            }
+            _ => egui::RawInput {
+                viewport_id: ids.this,
+                ..Default::default()
+            },
         };
-        egui_winit::update_viewport_info(&mut viewport.info, egui_ctx, window, false);
-
-        let mut input = egui_winit.take_egui_input(window);
         input.viewports = viewports
             .iter()
             .map(|(id, viewport)| (*id, viewport.info.clone()))
@@ -1376,6 +1386,8 @@ fn render_immediate_viewport(
 
     viewport.info.events.clear(); // they should have been processed
     let (Some(egui_winit), Some(window)) = (&mut viewport.egui_winit, &viewport.window) else {
+        // No window yet: the parent's next pass tries to make it again.
+        egui_ctx.request_repaint_after_for(PAINT_AGAIN_AFTER, ids.parent);
         return;
     };
 

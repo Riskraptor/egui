@@ -2091,26 +2091,36 @@ fn render_immediate_viewport(
             glutin.initialize_window(viewport_id, event_loop)
         });
 
+        // A window that couldn't be made, or made ready to paint (its surface, the context made
+        // current on it: a busy driver fails now and then), is tried again at its parent's next
+        // pass. The UI below runs all the same: `show_viewport_immediate` panics when it doesn't.
         if let Some(Err(err)) = ret {
             log::error!(
                 "Failed to initialize a window for immediate viewport {viewport_id:?}: {err}"
             );
-            return;
         }
     }
 
     let input = {
         let mut glutin = glutin.borrow_mut();
+        let glutin = &mut *glutin;
 
-        let Some(viewport) = glutin.viewports.get_mut(&viewport_id) else {
-            return;
+        let mut raw_input = match glutin.viewports.get_mut(&viewport_id) {
+            Some(Viewport {
+                egui_winit: Some(egui_winit),
+                window: Some(window),
+                info,
+                ..
+            }) => {
+                egui_winit::update_viewport_info(info, egui_ctx, window, false);
+                egui_winit.take_egui_input(window)
+            }
+            // No window for it (yet): a pass with no input, of which nothing is painted.
+            _ => egui::RawInput {
+                viewport_id,
+                ..Default::default()
+            },
         };
-        let (Some(egui_winit), Some(window)) = (&mut viewport.egui_winit, &viewport.window) else {
-            return;
-        };
-        egui_winit::update_viewport_info(&mut viewport.info, egui_ctx, window, false);
-
-        let mut raw_input = egui_winit.take_egui_input(window);
         raw_input.viewports = glutin
             .viewports
             .iter()
@@ -2160,14 +2170,16 @@ fn render_immediate_viewport(
 
     viewport.info.events.clear(); // they should have been processed
 
+    // Its parent's pass paints it: that one is painted again when this one couldn't be.
+    let repaint = viewport.ids.parent;
+
     let (Some(egui_winit), Some(window)) = (&mut viewport.egui_winit, &viewport.window) else {
+        // No window yet: the parent's next pass tries to make it again.
+        egui_ctx.request_repaint_after_for(PAINT_AGAIN_AFTER, repaint);
         return;
     };
 
     let screen_size_in_pixels: [u32; 2] = window.inner_size().into();
-
-    // Its parent's pass paints it: that one is painted again when this one couldn't be.
-    let repaint = viewport.ids.parent;
     match switch_to_paint(
         gl_context,
         current_viewport,
