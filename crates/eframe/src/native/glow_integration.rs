@@ -612,6 +612,12 @@ impl WinitApp for GlowWinitApp<'_> {
     ) -> Result<EventResult> {
         if let Some(running) = &mut self.running {
             Ok(running.on_window_event(window_id, &event))
+        } else if self.app_creator.is_some() {
+            // No window yet: on Android, winit sends a window event (`ScaleFactorChanged`) for
+            // every configuration change, and one can come before the first `Resumed` (an overlay
+            // installed, a SIM registering in the first instants after a cold start). Nothing to
+            // do with it then; ending the loop here ended the app.
+            Ok(EventResult::Wait)
         } else {
             Ok(EventResult::Exit)
         }
