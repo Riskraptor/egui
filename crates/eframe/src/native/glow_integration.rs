@@ -36,7 +36,9 @@ use log::warn;
 
 use super::{
     epi_integration, event_loop_context,
-    winit_integration::{EventResult, PassMode, UserEvent, WinitApp, create_egui_context},
+    winit_integration::{
+        EventResult, PassMode, UserEvent, WinitApp, create_egui_context, shown_by,
+    },
 };
 use crate::epaint::textures::TexturesDelta;
 use crate::{
@@ -675,7 +677,7 @@ impl GlowWinitRunning<'_> {
             }
         }
 
-        let (raw_input, viewport_ui_cb, is_visible, show_ui) = {
+        let (raw_input, viewport_ui_cb, show_ui, paint) = {
             let mut glutin = self.glutin.borrow_mut();
             let egui_ctx = glutin.egui_ctx.clone();
             let Some(viewport) = glutin.viewports.get_mut(&viewport_id) else {
@@ -688,11 +690,18 @@ impl GlowWinitRunning<'_> {
 
             // A hidden window is not painted, since nothing would be shown — unless someone
             // wants the pixels anyway, e.g. to screenshot an app that is in the background:
-            let is_visible = viewport.info.visible().unwrap_or(true)
-                || viewport
-                    .actions_requested
-                    .iter()
-                    .any(egui_winit::ActionRequested::wants_paint);
+            let wants_paint = viewport
+                .actions_requested
+                .iter()
+                .any(egui_winit::ActionRequested::wants_paint);
+            let is_visible = viewport.info.visible().unwrap_or(true) || wants_paint;
+            // winit sends no `Occluded` on Windows and X11, so `visible()` stays unknown (read as
+            // visible) for a window the app hid: ask the window itself. Its UI pass still runs
+            // (see `show_ui`), only its pixels aren't made. The first frame is always painted:
+            // it is what shows the window, or sets it up while the app keeps it hidden.
+            let paint = (is_visible && window.is_visible() != Some(false))
+                || wants_paint
+                || self.integration.is_first_frame();
 
             let Some(egui_winit) = viewport.egui_winit.as_mut() else {
                 return Ok(EventResult::Wait);
@@ -716,7 +725,7 @@ impl GlowWinitRunning<'_> {
                 .map(|(id, viewport)| (*id, viewport.info.clone()))
                 .collect();
 
-            (raw_input, viewport_ui_cb, is_visible, show_ui)
+            (raw_input, viewport_ui_cb, show_ui, paint)
         };
 
         if !show_ui {
@@ -781,7 +790,9 @@ impl GlowWinitRunning<'_> {
         let has_many_viewports = self.glutin.borrow().viewports.len() > 1;
         let clear_before_update = !has_many_viewports; // HACK: for some reason, an early clear doesn't "take" on Mac with multiple viewports.
 
-        if is_visible && clear_before_update {
+        let cleared_before_update = paint && clear_before_update;
+
+        if cleared_before_update {
             // clear before we call update, so users can paint between clear-color and egui windows:
 
             let mut glutin = self.glutin.borrow_mut();
@@ -888,7 +899,10 @@ impl GlowWinitRunning<'_> {
 
         egui_winit.handle_platform_output_with_event_loop(&window, event_loop, platform_output);
 
-        if is_visible {
+        // A hidden window the app shows in this pass gets its pixels now, before the command
+        // below shows it, so it never appears empty or with an old frame.
+        let paint = paint || shown_by(&viewport_output, viewport_id);
+        if paint {
             let clipped_primitives = integration.egui_ctx.tessellate(shapes, pixels_per_point);
 
             {
@@ -906,7 +920,7 @@ impl GlowWinitRunning<'_> {
 
             let screen_size_in_pixels: [u32; 2] = window.inner_size().into();
 
-            if !clear_before_update {
+            if !cleared_before_update {
                 painter.clear(screen_size_in_pixels, clear_color);
             }
 

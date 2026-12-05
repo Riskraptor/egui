@@ -445,6 +445,13 @@ impl EpiIntegration {
         self.frame.info.cpu_usage = Some(seconds);
     }
 
+    /// Nothing painted yet: [`Self::post_rendering`] hasn't run, so the root window, created
+    /// hidden, is still waiting for its first frame to be shown (or set up, if the app keeps it
+    /// hidden).
+    pub fn is_first_frame(&self) -> bool {
+        self.is_first_frame
+    }
+
     pub fn post_rendering(&mut self, window: &winit::window::Window) {
         profiling::function_scope!();
         if core::mem::take(&mut self.is_first_frame) {

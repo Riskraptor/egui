@@ -29,6 +29,21 @@ pub fn sleep_if_invisible_or_minimized(window: Option<&Window>) {
     }
 }
 
+/// Whether this pass's output asks to show the viewport (`ViewportCommand::Visible(true)`).
+/// The command takes effect after the pass is painted, so a window that was hidden is painted
+/// in that pass too, and appears with its content.
+pub fn shown_by(
+    viewport_output: &egui::OrderedViewportIdMap<egui::ViewportOutput>,
+    viewport_id: ViewportId,
+) -> bool {
+    viewport_output.get(&viewport_id).is_some_and(|output| {
+        output
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::Visible(true)))
+    })
+}
+
 /// What [`WinitApp::run_ui_and_paint`] runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PassMode {

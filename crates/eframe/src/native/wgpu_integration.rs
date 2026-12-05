@@ -31,7 +31,7 @@ use crate::{
     App, AppCreator, CreationContext, NativeOptions, Result, Storage,
     native::{
         epi_integration::EpiIntegration,
-        winit_integration::{EventResult, PassMode, sleep_if_invisible_or_minimized},
+        winit_integration::{EventResult, PassMode, shown_by, sleep_if_invisible_or_minimized},
     },
 };
 
@@ -653,7 +653,7 @@ impl WgpuWinitRunning<'_> {
         let mut frame_timer = crate::stopwatch::Stopwatch::new();
         frame_timer.start();
 
-        let (viewport_ui_cb, raw_input, is_visible, show_ui) = {
+        let (viewport_ui_cb, raw_input, show_ui, paint) = {
             profiling::scope!("Prepare");
             let mut shared_lock = shared.borrow_mut();
 
@@ -699,11 +699,18 @@ impl WgpuWinitRunning<'_> {
 
             // A hidden window is not painted, since nothing would be shown — unless someone
             // wants the pixels anyway, e.g. to screenshot an app that is in the background:
-            let is_visible = viewport.info.visible().unwrap_or(true)
-                || viewport
-                    .actions_requested
-                    .iter()
-                    .any(egui_winit::ActionRequested::wants_paint);
+            let wants_paint = viewport
+                .actions_requested
+                .iter()
+                .any(egui_winit::ActionRequested::wants_paint);
+            let is_visible = viewport.info.visible().unwrap_or(true) || wants_paint;
+            // winit sends no `Occluded` on Windows and X11, so `visible()` stays unknown (read as
+            // visible) for a window the app hid: ask the window itself. Its UI pass still runs
+            // (see `show_ui`), only its pixels aren't made. The first frame is always painted:
+            // it is what shows the window, or sets it up while the app keeps it hidden.
+            let paint = (is_visible && window.is_visible() != Some(false))
+                || wants_paint
+                || integration.is_first_frame();
 
             {
                 profiling::scope!("set_window");
@@ -730,7 +737,7 @@ impl WgpuWinitRunning<'_> {
                 .map(|(id, viewport)| (*id, viewport.info.clone()))
                 .collect();
 
-            (viewport_ui_cb, raw_input, is_visible, show_ui)
+            (viewport_ui_cb, raw_input, show_ui, paint)
         };
 
         if !show_ui {
@@ -855,7 +862,10 @@ impl WgpuWinitRunning<'_> {
 
         egui_winit.handle_platform_output_with_event_loop(window, event_loop, platform_output);
 
-        let vsync_secs = if is_visible {
+        // A hidden window the app shows in this pass gets its pixels now, before the command
+        // below shows it, so it never appears empty or with an old frame.
+        let paint = paint || shown_by(&viewport_output, viewport_id);
+        let vsync_secs = if paint {
             let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
 
             let mut screenshot_commands = vec![];
