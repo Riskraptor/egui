@@ -158,6 +158,9 @@ struct Viewport {
     gl_surface: Option<glutin::surface::Surface<glutin::surface::WindowSurface>>,
     window: Option<Arc<Window>>,
     egui_winit: Option<egui_winit::State>,
+
+    /// Its swaps don't wait for the display just now: it is hidden (see [`pace_swap`]).
+    swaps_unpaced: bool,
 }
 
 impl Viewport {
@@ -868,8 +871,10 @@ impl GlowWinitRunning<'_> {
             current_gl_context,
             not_current_gl_context,
             current_viewport,
+            swap_interval,
             ..
         } = &mut *glutin;
+        let swap_interval = *swap_interval;
 
         let Some(viewport) = viewports.get_mut(&viewport_id) else {
             return Ok(EventResult::Wait);
@@ -980,6 +985,13 @@ impl GlowWinitRunning<'_> {
                 // swap with interval 0 on Wayland (see `GlutinWindowContext::new`).
                 // egui-wgpu does the same. A no-op on other platforms.
                 window.pre_present_notify();
+                pace_swap(
+                    &mut viewport.swaps_unpaced,
+                    gl_surface,
+                    context,
+                    &window,
+                    swap_interval,
+                );
                 gl_surface.swap_buffers(context)?;
                 frame_timer.resume();
             }
@@ -1369,6 +1381,7 @@ impl GlutinWindowContext {
                 info: viewport_info,
                 actions_requested: Default::default(),
                 pending_delta: Default::default(),
+                swaps_unpaced: false,
                 viewport_ui_cb: None,
                 gl_surface: None,
                 window: window.map(Arc::new),
@@ -1740,6 +1753,7 @@ fn initialize_or_update_viewport<'a>(
                 info: Default::default(),
                 actions_requested: Default::default(),
                 pending_delta: Default::default(),
+                swaps_unpaced: false,
                 viewport_ui_cb,
                 window: None,
                 egui_winit: None,
@@ -1802,6 +1816,33 @@ fn is_viewport_or_descendant_visible(
 
 /// This is called (via a callback) by user code to render immediate viewports,
 /// i.e. viewport that are directly nested inside a parent viewport.
+/// A window that is hidden swaps without waiting for the display (vsync); shown again, it waits
+/// as `interval` says. It is still drawn while hidden (a window made hidden shows whole the moment
+/// it is shown), but nothing of it reaches the display, and some OpenGL drivers wait for that
+/// forever: an Intel HD Graphics 3000 spun 8 s in `SwapBuffers` for a dialog made hidden and
+/// not yet shown. `unpaced`: the viewport's own record of what its surface was last told.
+fn pace_swap(
+    unpaced: &mut bool,
+    gl_surface: &glutin::surface::Surface<glutin::surface::WindowSurface>,
+    context: &glutin::context::PossiblyCurrentContext,
+    window: &Window,
+    interval: glutin::surface::SwapInterval,
+) {
+    let hidden = window.is_visible() == Some(false);
+    if hidden == *unpaced {
+        return;
+    }
+    let now = if hidden {
+        glutin::surface::SwapInterval::DontWait
+    } else {
+        interval
+    };
+    if let Err(err) = gl_surface.set_swap_interval(context, now) {
+        log::debug!("Failed to set the swap interval of a window shown or hidden: {err}");
+    }
+    *unpaced = hidden;
+}
+
 fn render_immediate_viewport(
     egui_ctx: &egui::Context,
     glutin: &RefCell<GlutinWindowContext>,
@@ -1891,8 +1932,10 @@ fn render_immediate_viewport(
         not_current_gl_context,
         current_viewport,
         viewports,
+        swap_interval,
         ..
     } = &mut *glutin;
+    let swap_interval = *swap_interval;
 
     let Some(viewport) = viewports.get_mut(&viewport_id) else {
         warn!("Viewport disappeared unexpectedly!");
@@ -1909,6 +1952,7 @@ fn render_immediate_viewport(
     ) else {
         return;
     };
+    let swaps_unpaced = &mut viewport.swaps_unpaced;
 
     let screen_size_in_pixels: [u32; 2] = window.inner_size().into();
 
@@ -1945,6 +1989,13 @@ fn render_immediate_viewport(
 
     {
         profiling::scope!("swap_buffers");
+        pace_swap(
+            swaps_unpaced,
+            gl_surface,
+            current_gl_context,
+            window,
+            swap_interval,
+        );
         if let Err(err) = gl_surface.swap_buffers(current_gl_context) {
             log::error!("swap_buffers failed: {err}");
         }
